@@ -1,0 +1,1457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Geometry Dash</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  background: #0a0a2e;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 100vh;
+  overflow: hidden;
+  font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+}
+canvas {
+  display: block;
+  image-rendering: pixelated;
+}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+// ============================================================
+// GEOMETRY DASH - Browser Game
+// ============================================================
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+// --- Responsive canvas ---
+function resizeCanvas() {
+  canvas.width = Math.min(window.innerWidth, 1200);
+  canvas.height = Math.min(window.innerHeight, 700);
+}
+resizeCanvas();
+window.addEventListener('resize', resizeCanvas);
+
+// --- Constants ---
+const GRAVITY = 0.9;
+const JUMP_FORCE = -12;
+const PLAYER_SIZE = 40;
+const GROUND_Y_OFFSET = 100; // ground distance from bottom
+const BASE_SPEED = 6;
+const ORB_JUMP_FORCE = -14;
+const PAD_JUMP_FORCE = -16;
+
+// --- Game State ---
+let state = 'menu'; // 'menu', 'levelSelect', 'playing', 'dead', 'complete'
+let currentLevel = 0;
+let attempts = 0;
+let progress = 0;
+let cameraX = 0;
+let particles = [];
+let bgParticles = [];
+let screenShake = 0;
+let deathAnimTimer = 0;
+let completeAnimTimer = 0;
+let bestProgress = {};
+let levelStars = {};
+
+// --- Player ---
+const player = {
+  x: 100,
+  y: 0,
+  vy: 0,
+  rotation: 0,
+  onGround: false,
+  dead: false,
+  width: PLAYER_SIZE,
+  height: PLAYER_SIZE,
+  trail: [],
+  jumpBuffered: false,
+  orbActivated: false,
+};
+
+// --- Input ---
+const keys = {};
+let mouseDown = false;
+let clickX = 0, clickY = 0;
+let justClicked = false;
+
+window.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if ((e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') && state === 'playing') {
+    player.jumpBuffered = true;
+  }
+  if (e.code === 'Escape') {
+    if (state === 'playing' || state === 'dead') {
+      state = 'levelSelect';
+    } else if (state === 'levelSelect') {
+      state = 'menu';
+    }
+  }
+  if ((e.code === 'Space' || e.code === 'Enter') && state === 'dead') {
+    restartLevel();
+  }
+  if ((e.code === 'Space' || e.code === 'Enter') && state === 'complete') {
+    state = 'levelSelect';
+  }
+});
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+window.addEventListener('mousedown', e => {
+  mouseDown = true;
+  clickX = e.clientX - canvas.getBoundingClientRect().left;
+  clickY = e.clientY - canvas.getBoundingClientRect().top;
+  justClicked = true;
+  if (state === 'playing') player.jumpBuffered = true;
+});
+window.addEventListener('mouseup', () => { mouseDown = false; });
+window.addEventListener('touchstart', e => {
+  mouseDown = true;
+  clickX = e.touches[0].clientX - canvas.getBoundingClientRect().left;
+  clickY = e.touches[0].clientY - canvas.getBoundingClientRect().top;
+  justClicked = true;
+  if (state === 'playing') player.jumpBuffered = true;
+}, { passive: true });
+window.addEventListener('touchend', () => { mouseDown = false; }, { passive: true });
+
+// --- Colors ---
+const COLORS = {
+  bg: ['#0a0a2e', '#1a0a3e', '#0a1a3e', '#2a0a1e', '#0a2a1e'],
+  ground: ['#1a1a5e', '#2a1a4e', '#1a2a4e', '#3a1a2e', '#1a3a2e'],
+  accent: ['#00ffff', '#ff00ff', '#00ff88', '#ff6600', '#ffff00'],
+  spike: ['#ffffff', '#ff88ff', '#88ffaa', '#ffaa44', '#ffff88'],
+  block: ['#2233aa', '#5522aa', '#2255aa', '#aa3322', '#22aa33'],
+  player: ['#44ff44', '#ff44ff', '#44ffff', '#ff8844', '#ffff44'],
+};
+
+function getLevelColor(type) {
+  return COLORS[type][currentLevel % COLORS[type].length];
+}
+
+// ============================================================
+// LEVEL DEFINITIONS
+// ============================================================
+
+// Obstacle types:
+// 'block'   - solid block, kills on top collision, stops horizontally
+// 'spike'   - triangle, kills on any collision
+// 'platform'- can stand on top, pass through sides/bottom
+// 'orb'     - jump orb, click/tap while touching to boost jump
+// 'pad'     - jump pad, automatically launches player up
+// 'portal_gravity' - flips gravity (not implemented in this version for simplicity)
+// 'deco'    - decorative, no collision
+
+function generateLevel(id) {
+  const groundY = canvas.height - GROUND_Y_OFFSET;
+  const obstacles = [];
+
+  if (id === 0) {
+    // Level 1: "Stereo Madness" - Easy intro
+    let x = 600;
+    // Simple spike patterns
+    for (let i = 0; i < 3; i++) {
+      obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+      x += 200;
+    }
+    // Block platforms
+    obstacles.push({ type: 'block', x: x, y: groundY - 40, w: 80, h: 40 });
+    obstacles.push({ type: 'block', x: x, y: groundY - 80, w: 80, h: 40 });
+    x += 200;
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    x += 80;
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    x += 200;
+    // Jump pad
+    obstacles.push({ type: 'pad', x: x, y: groundY - 20, w: 40, h: 20 });
+    x += 250;
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 40, y: groundY - 40, w: 40, h: 40 });
+    x += 300;
+    // Platforms with spikes
+    obstacles.push({ type: 'block', x: x, y: groundY - 80, w: 120, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 40, y: groundY - 120, w: 40, h: 40 });
+    x += 250;
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    x += 60;
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    x += 60;
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    x += 200;
+    obstacles.push({ type: 'pad', x: x, y: groundY - 20, w: 40, h: 20 });
+    x += 200;
+    obstacles.push({ type: 'block', x: x, y: groundY - 60, w: 40, h: 60 });
+    obstacles.push({ type: 'spike', x: x + 40, y: groundY - 40, w: 40, h: 40 });
+    x += 250;
+    // Triple spike
+    for (let i = 0; i < 3; i++) {
+      obstacles.push({ type: 'spike', x: x + i * 45, y: groundY - 40, w: 40, h: 40 });
+    }
+    x += 300;
+    // End portal
+    obstacles.push({ type: 'end', x: x, y: groundY - 200, w: 40, h: 200 });
+    return { obstacles, length: x + 200, name: 'Stereo Madness', difficulty: 1, color: '#00ffff' };
+  }
+
+  if (id === 1) {
+    // Level 2: "Back on Track" - Medium
+    let x = 600;
+    // Double spikes
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 45, y: groundY - 40, w: 40, h: 40 });
+    x += 250;
+    // Tall pillar
+    obstacles.push({ type: 'block', x: x, y: groundY - 120, w: 40, h: 120 });
+    obstacles.push({ type: 'spike', x: x, y: groundY - 160, w: 40, h: 40 });
+    x += 150;
+    obstacles.push({ type: 'orb', x: x, y: groundY - 120, w: 30, h: 30 });
+    x += 150;
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 45, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 90, y: groundY - 40, w: 40, h: 40 });
+    x += 250;
+    // Platform section
+    obstacles.push({ type: 'block', x: x, y: groundY - 60, w: 80, h: 60 });
+    obstacles.push({ type: 'block', x: x + 150, y: groundY - 100, w: 80, h: 40 });
+    obstacles.push({ type: 'block', x: x + 300, y: groundY - 140, w: 80, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 320, y: groundY - 180, w: 40, h: 40 });
+    x += 500;
+    // Jump pad sequence
+    obstacles.push({ type: 'pad', x: x, y: groundY - 20, w: 40, h: 20 });
+    x += 300;
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'block', x: x + 50, y: groundY - 80, w: 40, h: 80 });
+    obstacles.push({ type: 'spike', x: x + 90, y: groundY - 40, w: 40, h: 40 });
+    x += 250;
+    obstacles.push({ type: 'orb', x: x, y: groundY - 130, w: 30, h: 30 });
+    x += 200;
+    // Spike gauntlet
+    for (let i = 0; i < 4; i++) {
+      obstacles.push({ type: 'spike', x: x + i * 50, y: groundY - 40, w: 40, h: 40 });
+    }
+    x += 350;
+    obstacles.push({ type: 'pad', x: x, y: groundY - 20, w: 40, h: 20 });
+    x += 250;
+    obstacles.push({ type: 'block', x: x, y: groundY - 100, w: 40, h: 100 });
+    obstacles.push({ type: 'spike', x: x + 50, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 95, y: groundY - 40, w: 40, h: 40 });
+    x += 300;
+    obstacles.push({ type: 'end', x: x, y: groundY - 200, w: 40, h: 200 });
+    return { obstacles, length: x + 200, name: 'Back on Track', difficulty: 2, color: '#ff00ff' };
+  }
+
+  if (id === 2) {
+    // Level 3: "Polargeist" - Medium-Hard
+    let x = 500;
+    // Quick spikes
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    x += 100;
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    x += 100;
+    obstacles.push({ type: 'block', x: x, y: groundY - 80, w: 40, h: 80 });
+    obstacles.push({ type: 'spike', x: x + 40, y: groundY - 40, w: 40, h: 40 });
+    x += 200;
+    // Orb section
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 45, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'orb', x: x + 20, y: groundY - 110, w: 30, h: 30 });
+    x += 200;
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 45, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 90, y: groundY - 40, w: 40, h: 40 });
+    x += 250;
+    // Staircase
+    for (let i = 0; i < 4; i++) {
+      obstacles.push({ type: 'block', x: x + i * 60, y: groundY - 40 - i * 50, w: 60, h: 40 + i * 50 });
+    }
+    obstacles.push({ type: 'spike', x: x + 4 * 60, y: groundY - 40, w: 40, h: 40 });
+    x += 450;
+    // Pad + orb combo
+    obstacles.push({ type: 'pad', x: x, y: groundY - 20, w: 40, h: 20 });
+    obstacles.push({ type: 'orb', x: x + 150, y: groundY - 200, w: 30, h: 30 });
+    x += 350;
+    // Dense section
+    obstacles.push({ type: 'block', x: x, y: groundY - 60, w: 40, h: 60 });
+    obstacles.push({ type: 'spike', x: x + 50, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'block', x: x + 100, y: groundY - 100, w: 40, h: 100 });
+    obstacles.push({ type: 'spike', x: x + 150, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 195, y: groundY - 40, w: 40, h: 40 });
+    x += 350;
+    obstacles.push({ type: 'pad', x: x, y: groundY - 20, w: 40, h: 20 });
+    x += 200;
+    // Final gauntlet
+    for (let i = 0; i < 5; i++) {
+      obstacles.push({ type: 'spike', x: x + i * 55, y: groundY - 40, w: 40, h: 40 });
+    }
+    x += 450;
+    obstacles.push({ type: 'end', x: x, y: groundY - 200, w: 40, h: 200 });
+    return { obstacles, length: x + 200, name: 'Polargeist', difficulty: 3, color: '#00ff88' };
+  }
+
+  if (id === 3) {
+    // Level 4: "Dry Out" - Hard
+    let x = 500;
+    // Immediate threat
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 45, y: groundY - 40, w: 40, h: 40 });
+    x += 150;
+    obstacles.push({ type: 'block', x: x, y: groundY - 120, w: 40, h: 120 });
+    obstacles.push({ type: 'spike', x: x, y: groundY - 160, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 50, y: groundY - 40, w: 40, h: 40 });
+    x += 200;
+    // Orb maze
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'orb', x: x, y: groundY - 100, w: 30, h: 30 });
+    x += 150;
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 45, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'orb', x: x + 20, y: groundY - 120, w: 30, h: 30 });
+    x += 200;
+    obstacles.push({ type: 'block', x: x, y: groundY - 80, w: 120, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 40, y: groundY - 120, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 130, y: groundY - 40, w: 40, h: 40 });
+    x += 280;
+    // Pillar run
+    for (let i = 0; i < 3; i++) {
+      obstacles.push({ type: 'block', x: x + i * 150, y: groundY - 80 - i * 30, w: 40, h: 80 + i * 30 });
+      obstacles.push({ type: 'spike', x: x + i * 150 + 50, y: groundY - 40, w: 40, h: 40 });
+    }
+    x += 600;
+    // Pad chain
+    obstacles.push({ type: 'pad', x: x, y: groundY - 20, w: 40, h: 20 });
+    obstacles.push({ type: 'spike', x: x + 150, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'pad', x: x + 250, y: groundY - 20, w: 40, h: 20 });
+    x += 500;
+    // Spike hell
+    for (let i = 0; i < 6; i++) {
+      obstacles.push({ type: 'spike', x: x + i * 50, y: groundY - 40, w: 40, h: 40 });
+    }
+    obstacles.push({ type: 'orb', x: x + 100, y: groundY - 120, w: 30, h: 30 });
+    x += 500;
+    obstacles.push({ type: 'end', x: x, y: groundY - 200, w: 40, h: 200 });
+    return { obstacles, length: x + 200, name: 'Dry Out', difficulty: 4, color: '#ff6600' };
+  }
+
+  if (id === 4) {
+    // Level 5: "Base After Base" - Very Hard
+    let x = 450;
+    // Rapid fire
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    x += 80;
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    x += 80;
+    obstacles.push({ type: 'block', x: x, y: groundY - 60, w: 40, h: 60 });
+    obstacles.push({ type: 'spike', x: x, y: groundY - 100, w: 40, h: 40 });
+    x += 100;
+    obstacles.push({ type: 'spike', x: x, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 45, y: groundY - 40, w: 40, h: 40 });
+    x += 150;
+    // Block wall hops
+    obstacles.push({ type: 'block', x: x, y: groundY - 100, w: 40, h: 100 });
+    obstacles.push({ type: 'orb', x: x + 60, y: groundY - 140, w: 30, h: 30 });
+    obstacles.push({ type: 'block', x: x + 140, y: groundY - 140, w: 40, h: 140 });
+    obstacles.push({ type: 'spike', x: x + 190, y: groundY - 40, w: 40, h: 40 });
+    x += 350;
+    // Mixed obstacles
+    obstacles.push({ type: 'pad', x: x, y: groundY - 20, w: 40, h: 20 });
+    obstacles.push({ type: 'spike', x: x + 200, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 245, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 290, y: groundY - 40, w: 40, h: 40 });
+    x += 450;
+    obstacles.push({ type: 'orb', x: x, y: groundY - 100, w: 30, h: 30 });
+    x += 100;
+    obstacles.push({ type: 'block', x: x, y: groundY - 80, w: 200, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 60, y: groundY - 120, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 120, y: groundY - 120, w: 40, h: 40 });
+    x += 350;
+    // Extreme section
+    for (let i = 0; i < 3; i++) {
+      obstacles.push({ type: 'spike', x: x + i * 50, y: groundY - 40, w: 40, h: 40 });
+    }
+    obstacles.push({ type: 'pad', x: x + 200, y: groundY - 20, w: 40, h: 20 });
+    obstacles.push({ type: 'orb', x: x + 350, y: groundY - 180, w: 30, h: 30 });
+    x += 500;
+    for (let i = 0; i < 4; i++) {
+      obstacles.push({ type: 'spike', x: x + i * 50, y: groundY - 40, w: 40, h: 40 });
+    }
+    x += 350;
+    obstacles.push({ type: 'block', x: x, y: groundY - 160, w: 40, h: 160 });
+    obstacles.push({ type: 'spike', x: x + 50, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 95, y: groundY - 40, w: 40, h: 40 });
+    obstacles.push({ type: 'spike', x: x + 140, y: groundY - 40, w: 40, h: 40 });
+    x += 350;
+    obstacles.push({ type: 'end', x: x, y: groundY - 200, w: 40, h: 200 });
+    return { obstacles, length: x + 200, name: 'Base After Base', difficulty: 5, color: '#ffff00' };
+  }
+
+  // Fallback procedural level
+  let x2 = 500;
+  const count = 30 + id * 10;
+  for (let i = 0; i < count; i++) {
+    const r = Math.random();
+    if (r < 0.4) {
+      obstacles.push({ type: 'spike', x: x2, y: groundY - 40, w: 40, h: 40 });
+    } else if (r < 0.6) {
+      const h = 40 + Math.floor(Math.random() * 80);
+      obstacles.push({ type: 'block', x: x2, y: groundY - h, w: 40, h: h });
+    } else if (r < 0.75) {
+      obstacles.push({ type: 'pad', x: x2, y: groundY - 20, w: 40, h: 20 });
+    } else if (r < 0.9) {
+      obstacles.push({ type: 'orb', x: x2, y: groundY - 100 - Math.random() * 80, w: 30, h: 30 });
+    } else {
+      obstacles.push({ type: 'spike', x: x2, y: groundY - 40, w: 40, h: 40 });
+      obstacles.push({ type: 'spike', x: x2 + 45, y: groundY - 40, w: 40, h: 40 });
+    }
+    x2 += 100 + Math.random() * 120;
+  }
+  obstacles.push({ type: 'end', x: x2 + 200, y: groundY - 200, w: 40, h: 200 });
+  return { obstacles, length: x2 + 400, name: `Level ${id + 1}`, difficulty: Math.min(id + 1, 10), color: COLORS.accent[id % 5] };
+}
+
+let levelData = null;
+
+// ============================================================
+// LEVEL SELECT DATA
+// ============================================================
+const levels = [];
+for (let i = 0; i < 5; i++) {
+  const ld = generateLevel(i);
+  levels.push({ name: ld.name, difficulty: ld.difficulty, color: ld.color });
+}
+
+// ============================================================
+// INIT / RESTART
+// ============================================================
+
+function initLevel(id) {
+  currentLevel = id;
+  levelData = generateLevel(id);
+  restartLevel();
+  state = 'playing';
+}
+
+function restartLevel() {
+  const groundY = canvas.height - GROUND_Y_OFFSET;
+  player.x = 100;
+  player.y = groundY - PLAYER_SIZE;
+  player.vy = 0;
+  player.rotation = 0;
+  player.onGround = true;
+  player.dead = false;
+  player.trail = [];
+  player.jumpBuffered = false;
+  player.orbActivated = false;
+  cameraX = 0;
+  particles = [];
+  screenShake = 0;
+  deathAnimTimer = 0;
+  completeAnimTimer = 0;
+  attempts++;
+  state = 'playing';
+}
+
+// ============================================================
+// PARTICLES
+// ============================================================
+
+function spawnParticles(x, y, color, count, speed) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const spd = Math.random() * speed;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * spd,
+      vy: Math.sin(angle) * spd,
+      life: 1,
+      decay: 0.01 + Math.random() * 0.03,
+      size: 2 + Math.random() * 6,
+      color,
+    });
+  }
+}
+
+function spawnDeathParticles(x, y) {
+  const color = getLevelColor('player');
+  for (let i = 0; i < 30; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const spd = 2 + Math.random() * 8;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * spd,
+      vy: Math.sin(angle) * spd,
+      life: 1,
+      decay: 0.015 + Math.random() * 0.02,
+      size: 3 + Math.random() * 8,
+      color,
+    });
+  }
+  // White flash particles
+  for (let i = 0; i < 15; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const spd = 1 + Math.random() * 5;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * spd,
+      vy: Math.sin(angle) * spd,
+      life: 1,
+      decay: 0.03 + Math.random() * 0.03,
+      size: 2 + Math.random() * 4,
+      color: '#ffffff',
+    });
+  }
+}
+
+function updateParticles() {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.1;
+    p.life -= p.decay;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+// ============================================================
+// BACKGROUND PARTICLES
+// ============================================================
+
+function initBgParticles() {
+  bgParticles = [];
+  for (let i = 0; i < 50; i++) {
+    bgParticles.push({
+      x: Math.random() * canvas.width,
+      y: Math.random() * canvas.height,
+      size: 1 + Math.random() * 3,
+      speed: 0.2 + Math.random() * 0.8,
+      alpha: 0.1 + Math.random() * 0.4,
+    });
+  }
+}
+initBgParticles();
+
+function updateBgParticles() {
+  for (const p of bgParticles) {
+    p.x -= p.speed;
+    if (p.x < -10) {
+      p.x = canvas.width + 10;
+      p.y = Math.random() * canvas.height;
+    }
+  }
+}
+
+// ============================================================
+// COLLISION
+// ============================================================
+
+function rectsOverlap(ax, ay, aw, ah, bx, by, bw, bh) {
+  return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+}
+
+function pointInTriangle(px, py, x1, y1, x2, y2, x3, y3) {
+  const d1 = (px - x2) * (y1 - y2) - (x1 - x2) * (py - y2);
+  const d2 = (px - x3) * (y2 - y3) - (x2 - x3) * (py - y3);
+  const d3 = (px - x1) * (y3 - y1) - (x3 - x1) * (py - y1);
+  const hasNeg = (d1 < 0) || (d2 < 0) || (d3 < 0);
+  const hasPos = (d1 > 0) || (d2 > 0) || (d3 > 0);
+  return !(hasNeg && hasPos);
+}
+
+function collidesWithSpike(px, py, pw, ph, sx, sy, sw, sh) {
+  // Spike triangle points: bottom-left, bottom-right, top-center
+  const tx1 = sx, ty1 = sy + sh;
+  const tx2 = sx + sw, ty2 = sy + sh;
+  const tx3 = sx + sw / 2, ty3 = sy;
+
+  // Check several points on the player
+  const points = [
+    [px + pw * 0.5, py + ph],       // bottom center
+    [px, py + ph],                   // bottom left
+    [px + pw, py + ph],              // bottom right
+    [px + pw * 0.5, py + ph * 0.5], // center
+    [px, py + ph * 0.7],            // left lower
+    [px + pw, py + ph * 0.7],       // right lower
+  ];
+
+  for (const [ptx, pty] of points) {
+    if (pointInTriangle(ptx, pty, tx1, ty1, tx2, ty2, tx3, ty3)) return true;
+  }
+  return false;
+}
+
+// ============================================================
+// GAME UPDATE
+// ============================================================
+
+function updateGame() {
+  if (state !== 'playing') return;
+  if (player.dead) return;
+
+  const groundY = canvas.height - GROUND_Y_OFFSET;
+  const wantsJump = player.jumpBuffered || keys['Space'] || keys['ArrowUp'] || keys['KeyW'] || mouseDown;
+
+  // --- Gravity ---
+  player.vy += GRAVITY;
+  player.y += player.vy;
+
+  // --- Ground collision ---
+  if (player.y + player.height >= groundY) {
+    player.y = groundY - player.height;
+    player.vy = 0;
+    player.onGround = true;
+  } else {
+    player.onGround = false;
+  }
+
+  // --- Move camera (player stays at fixed x) ---
+  cameraX += BASE_SPEED;
+
+  // --- Rotation ---
+  if (!player.onGround) {
+    player.rotation += 5;
+  } else {
+    // Snap to nearest 90
+    player.rotation = Math.round(player.rotation / 90) * 90;
+  }
+
+  // --- Trail ---
+  player.trail.push({ x: player.x - cameraX, y: player.y + player.height / 2, alpha: 1 });
+  if (player.trail.length > 20) player.trail.shift();
+
+  // --- Obstacle collision ---
+  let touchingOrb = null;
+  for (const obs of levelData.obstacles) {
+    const ox = obs.x - cameraX;
+    const oy = obs.y;
+
+    if (ox > canvas.width + 100 || ox + obs.w < -100) continue;
+
+    if (obs.type === 'spike') {
+      if (collidesWithSpike(player.x, player.y, player.width, player.height, ox, oy, obs.w, obs.h)) {
+        killPlayer();
+        return;
+      }
+    }
+
+    if (obs.type === 'block') {
+      if (rectsOverlap(player.x, player.y, player.width, player.height, ox, oy, obs.w, obs.h)) {
+        // Determine collision side
+        const overlapLeft = (player.x + player.width) - ox;
+        const overlapRight = (ox + obs.w) - player.x;
+        const overlapTop = (player.y + player.height) - oy;
+        const overlapBottom = (oy + obs.h) - player.y;
+        const minOverlap = Math.min(overlapLeft, overlapRight, overlapTop, overlapBottom);
+
+        if (minOverlap === overlapTop && player.vy >= 0) {
+          // Landing on top
+          player.y = oy - player.height;
+          player.vy = 0;
+          player.onGround = true;
+        } else if (minOverlap === overlapLeft) {
+          // Hitting from left side = death (running into wall)
+          killPlayer();
+          return;
+        } else if (minOverlap === overlapBottom && player.vy < 0) {
+          // Hitting from below
+          player.y = oy + obs.h;
+          player.vy = 0;
+        }
+      }
+    }
+
+    if (obs.type === 'pad') {
+      if (rectsOverlap(player.x, player.y, player.width, player.height, ox, oy, obs.w, obs.h)) {
+        player.vy = PAD_JUMP_FORCE;
+        player.onGround = false;
+        spawnParticles(player.x + player.width / 2, player.y + player.height, '#ffff00', 10, 4);
+      }
+    }
+
+    if (obs.type === 'orb') {
+      if (rectsOverlap(player.x, player.y, player.width, player.height, ox, oy, obs.w, obs.h)) {
+        touchingOrb = obs;
+      }
+    }
+
+    if (obs.type === 'end') {
+      if (rectsOverlap(player.x, player.y, player.width, player.height, ox, oy, obs.w, obs.h)) {
+        completeLevel();
+        return;
+      }
+    }
+  }
+
+  // --- Jump ---
+  if (wantsJump) {
+    if (touchingOrb && !player.orbActivated) {
+      player.vy = ORB_JUMP_FORCE;
+      player.onGround = false;
+      player.orbActivated = true;
+      spawnParticles(player.x + player.width / 2, player.y + player.height / 2, getLevelColor('accent'), 12, 5);
+    } else if (player.onGround) {
+      player.vy = JUMP_FORCE;
+      player.onGround = false;
+      spawnParticles(player.x + player.width / 2, player.y + player.height, getLevelColor('accent'), 6, 3);
+    }
+  }
+
+  if (!touchingOrb) player.orbActivated = false;
+  player.jumpBuffered = false;
+
+  // --- Ground particles ---
+  if (player.onGround && Math.random() < 0.3) {
+    spawnParticles(player.x + player.width / 2, player.y + player.height, getLevelColor('accent'), 1, 2);
+  }
+
+  // --- Progress ---
+  progress = Math.min(cameraX / (levelData.length - 200), 1);
+  if (!bestProgress[currentLevel] || progress > bestProgress[currentLevel]) {
+    bestProgress[currentLevel] = progress;
+  }
+
+  // --- Fall off screen ---
+  if (player.y > canvas.height + 100) {
+    killPlayer();
+  }
+}
+
+function killPlayer() {
+  player.dead = true;
+  state = 'dead';
+  deathAnimTimer = 60;
+  screenShake = 15;
+  spawnDeathParticles(player.x + player.width / 2, player.y + player.height / 2);
+}
+
+function completeLevel() {
+  state = 'complete';
+  completeAnimTimer = 0;
+  levelStars[currentLevel] = true;
+  spawnParticles(player.x + player.width / 2, player.y + player.height / 2, '#ffff00', 40, 8);
+  spawnParticles(player.x + player.width / 2, player.y + player.height / 2, '#ffffff', 20, 6);
+}
+
+// ============================================================
+// DRAWING
+// ============================================================
+
+function drawBackground() {
+  const bgColor = state === 'playing' || state === 'dead' || state === 'complete'
+    ? getLevelColor('bg') : '#0a0a2e';
+
+  // Gradient background
+  const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  grad.addColorStop(0, bgColor);
+  grad.addColorStop(1, '#000010');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Background particles
+  for (const p of bgParticles) {
+    ctx.globalAlpha = p.alpha;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(p.x, p.y, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+
+  // Grid lines (subtle)
+  if (state === 'playing' || state === 'dead' || state === 'complete') {
+    ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+    ctx.lineWidth = 1;
+    const gridSize = 80;
+    const offsetX = -(cameraX % gridSize);
+    for (let x = offsetX; x < canvas.width; x += gridSize) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, canvas.height);
+      ctx.stroke();
+    }
+    for (let y = 0; y < canvas.height; y += gridSize) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(canvas.width, y);
+      ctx.stroke();
+    }
+  }
+}
+
+function drawGround() {
+  const groundY = canvas.height - GROUND_Y_OFFSET;
+  const groundColor = getLevelColor('ground');
+
+  // Ground fill
+  const grad = ctx.createLinearGradient(0, groundY, 0, canvas.height);
+  grad.addColorStop(0, groundColor);
+  grad.addColorStop(1, '#000000');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, groundY, canvas.width, GROUND_Y_OFFSET);
+
+  // Ground line
+  ctx.strokeStyle = getLevelColor('accent');
+  ctx.lineWidth = 2;
+  ctx.shadowColor = getLevelColor('accent');
+  ctx.shadowBlur = 10;
+  ctx.beginPath();
+  ctx.moveTo(0, groundY);
+  ctx.lineTo(canvas.width, groundY);
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  // Ground grid
+  ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+  ctx.lineWidth = 1;
+  const gridSize = 40;
+  const offsetX = -(cameraX % gridSize);
+  for (let x = offsetX; x < canvas.width; x += gridSize) {
+    ctx.beginPath();
+    ctx.moveTo(x, groundY);
+    ctx.lineTo(x, canvas.height);
+    ctx.stroke();
+  }
+  for (let y = groundY; y < canvas.height; y += gridSize) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(canvas.width, y);
+    ctx.stroke();
+  }
+}
+
+function drawObstacles() {
+  for (const obs of levelData.obstacles) {
+    const ox = obs.x - cameraX;
+    if (ox > canvas.width + 50 || ox + obs.w < -50) continue;
+
+    if (obs.type === 'spike') {
+      drawSpike(ox, obs.y, obs.w, obs.h);
+    } else if (obs.type === 'block') {
+      drawBlock(ox, obs.y, obs.w, obs.h);
+    } else if (obs.type === 'pad') {
+      drawPad(ox, obs.y, obs.w, obs.h);
+    } else if (obs.type === 'orb') {
+      drawOrb(ox, obs.y, obs.w, obs.h);
+    } else if (obs.type === 'end') {
+      drawEndPortal(ox, obs.y, obs.w, obs.h);
+    }
+  }
+}
+
+function drawSpike(x, y, w, h) {
+  const color = getLevelColor('spike');
+  ctx.fillStyle = color;
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 8;
+  ctx.beginPath();
+  ctx.moveTo(x, y + h);
+  ctx.lineTo(x + w / 2, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.closePath();
+  ctx.fill();
+
+  // Inner highlight
+  ctx.fillStyle = 'rgba(255,255,255,0.3)';
+  ctx.beginPath();
+  ctx.moveTo(x + w * 0.25, y + h * 0.7);
+  ctx.lineTo(x + w * 0.5, y + h * 0.15);
+  ctx.lineTo(x + w * 0.75, y + h * 0.7);
+  ctx.closePath();
+  ctx.fill();
+  ctx.shadowBlur = 0;
+}
+
+function drawBlock(x, y, w, h) {
+  const color = getLevelColor('block');
+  // Main block
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, w, h);
+
+  // Border
+  ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x, y, w, h);
+
+  // Inner pattern
+  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+  ctx.lineWidth = 1;
+  const gridSize = 20;
+  for (let gx = x; gx < x + w; gx += gridSize) {
+    ctx.beginPath();
+    ctx.moveTo(gx, y);
+    ctx.lineTo(gx, y + h);
+    ctx.stroke();
+  }
+  for (let gy = y; gy < y + h; gy += gridSize) {
+    ctx.beginPath();
+    ctx.moveTo(x, gy);
+    ctx.lineTo(x + w, gy);
+    ctx.stroke();
+  }
+
+  // Top highlight
+  ctx.fillStyle = 'rgba(255,255,255,0.1)';
+  ctx.fillRect(x, y, w, 3);
+}
+
+function drawPad(x, y, w, h) {
+  // Pad base
+  ctx.fillStyle = '#ffff00';
+  ctx.shadowColor = '#ffff00';
+  ctx.shadowBlur = 15;
+  ctx.fillRect(x, y, w, h);
+
+  // Glow animation
+  const pulse = Math.sin(Date.now() * 0.008) * 0.3 + 0.7;
+  ctx.fillStyle = `rgba(255, 255, 0, ${pulse * 0.5})`;
+  ctx.fillRect(x - 3, y - 3, w + 6, h + 6);
+
+  // Arrow indicator
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(x + w / 2 - 8, y - 2);
+  ctx.lineTo(x + w / 2 + 8, y - 2);
+  ctx.lineTo(x + w / 2, y - 14);
+  ctx.closePath();
+  ctx.fill();
+  ctx.shadowBlur = 0;
+}
+
+function drawOrb(x, y, w, h) {
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const r = w / 2;
+  const pulse = Math.sin(Date.now() * 0.006) * 3;
+
+  // Outer glow
+  ctx.fillStyle = getLevelColor('accent');
+  ctx.shadowColor = getLevelColor('accent');
+  ctx.shadowBlur = 20;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r + pulse + 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Main orb
+  const grad = ctx.createRadialGradient(cx - 3, cy - 3, 0, cx, cy, r + pulse);
+  grad.addColorStop(0, '#ffffff');
+  grad.addColorStop(0.5, getLevelColor('accent'));
+  grad.addColorStop(1, 'rgba(0,0,0,0.5)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r + pulse, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+}
+
+function drawEndPortal(x, y, w, h) {
+  const pulse = Math.sin(Date.now() * 0.005) * 10;
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+
+  // Glow column
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+  ctx.fillRect(x - 20 - pulse, y, w + 40 + pulse * 2, h);
+
+  // Portal particles
+  for (let i = 0; i < 5; i++) {
+    const py = y + Math.random() * h;
+    const px = cx + (Math.random() - 0.5) * 30;
+    const size = 2 + Math.random() * 4;
+    ctx.fillStyle = `rgba(255, 255, 255, ${0.3 + Math.random() * 0.5})`;
+    ctx.fillRect(px, py, size, size);
+  }
+
+  // Central line
+  ctx.strokeStyle = '#ffffff';
+  ctx.shadowColor = '#ffffff';
+  ctx.shadowBlur = 30;
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(cx, y);
+  ctx.lineTo(cx, y + h);
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+}
+
+function drawPlayer() {
+  if (player.dead) return;
+
+  const cx = player.x + player.width / 2;
+  const cy = player.y + player.height / 2;
+  const color = getLevelColor('player');
+
+  // Trail
+  ctx.globalAlpha = 0.4;
+  for (let i = 0; i < player.trail.length; i++) {
+    const t = player.trail[i];
+    const alpha = i / player.trail.length * 0.3;
+    const size = 4 + (i / player.trail.length) * 8;
+    ctx.fillStyle = color;
+    ctx.globalAlpha = alpha;
+    ctx.fillRect(t.x + cameraX - size / 2, t.y - size / 2, size, size);
+  }
+  ctx.globalAlpha = 1;
+
+  // Player cube
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(player.rotation * Math.PI / 180);
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.fillRect(-player.width / 2 + 3, -player.height / 2 + 3, player.width, player.height);
+
+  // Main body
+  ctx.fillStyle = color;
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 15;
+  ctx.fillRect(-player.width / 2, -player.height / 2, player.width, player.height);
+  ctx.shadowBlur = 0;
+
+  // Border
+  ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(-player.width / 2, -player.height / 2, player.width, player.height);
+
+  // Inner design (icon face)
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.fillRect(-player.width / 2 + 6, -player.height / 2 + 6, player.width - 12, player.height - 12);
+
+  // Eyes
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(-8, -6, 7, 8);
+  ctx.fillRect(2, -6, 7, 8);
+
+  // Pupils
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(-5, -4, 4, 5);
+  ctx.fillRect(5, -4, 4, 5);
+
+  ctx.restore();
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    ctx.globalAlpha = p.life;
+    ctx.fillStyle = p.color;
+    ctx.shadowColor = p.color;
+    ctx.shadowBlur = 5;
+    ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+  ctx.shadowBlur = 0;
+}
+
+function drawHUD() {
+  // Progress bar background
+  const barW = canvas.width * 0.4;
+  const barH = 8;
+  const barX = (canvas.width - barW) / 2;
+  const barY = 20;
+
+  ctx.fillStyle = 'rgba(255,255,255,0.1)';
+  ctx.fillRect(barX, barY, barW, barH);
+
+  // Progress bar fill
+  const fillColor = getLevelColor('accent');
+  ctx.fillStyle = fillColor;
+  ctx.shadowColor = fillColor;
+  ctx.shadowBlur = 8;
+  ctx.fillRect(barX, barY, barW * progress, barH);
+  ctx.shadowBlur = 0;
+
+  // Progress percentage
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '14px "Segoe UI", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`${Math.floor(progress * 100)}%`, canvas.width / 2, barY + 28);
+
+  // Attempt counter
+  ctx.textAlign = 'left';
+  ctx.font = '14px "Segoe UI", sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.fillText(`Attempt ${attempts}`, 20, 30);
+
+  // Level name
+  ctx.textAlign = 'right';
+  ctx.fillText(levelData.name, canvas.width - 20, 30);
+  ctx.textAlign = 'left';
+}
+
+// ============================================================
+// MENU SCREEN
+// ============================================================
+
+function drawMenu() {
+  const cx = canvas.width / 2;
+  const cy = canvas.height / 2;
+
+  // Title
+  ctx.textAlign = 'center';
+
+  // Title shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.font = 'bold 64px "Segoe UI", sans-serif';
+  ctx.fillText('GEOMETRY DASH', cx + 3, cy - 100 + 3);
+
+  // Title glow
+  const hue = (Date.now() * 0.05) % 360;
+  ctx.fillStyle = `hsl(${hue}, 100%, 70%)`;
+  ctx.shadowColor = `hsl(${hue}, 100%, 60%)`;
+  ctx.shadowBlur = 30;
+  ctx.fillText('GEOMETRY DASH', cx, cy - 100);
+  ctx.shadowBlur = 0;
+
+  // Subtitle
+  ctx.font = '20px "Segoe UI", sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  ctx.fillText('Browser Edition', cx, cy - 60);
+
+  // Play button
+  const btnW = 220, btnH = 60;
+  const btnX = cx - btnW / 2;
+  const btnY = cy - 10;
+  const hover = clickX > btnX && clickX < btnX + btnW && clickY > btnY && clickY < btnY + btnH;
+
+  ctx.fillStyle = hover ? 'rgba(0, 255, 200, 0.3)' : 'rgba(255,255,255,0.1)';
+  ctx.strokeStyle = '#00ffcc';
+  ctx.shadowColor = '#00ffcc';
+  ctx.shadowBlur = hover ? 20 : 10;
+  ctx.lineWidth = 2;
+  roundRect(ctx, btnX, btnY, btnW, btnH, 10);
+  ctx.fill();
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 24px "Segoe UI", sans-serif';
+  ctx.fillText('PLAY', cx, btnY + 38);
+
+  if (justClicked && hover) {
+    state = 'levelSelect';
+    justClicked = false;
+  }
+
+  // Controls hint
+  ctx.font = '14px "Segoe UI", sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.fillText('Click / Space / Up Arrow to Jump', cx, cy + 100);
+  ctx.fillText('Press ESC to go back', cx, cy + 125);
+
+  // Decorative cubes
+  const t = Date.now() * 0.001;
+  for (let i = 0; i < 6; i++) {
+    const angle = t + i * (Math.PI * 2 / 6);
+    const dx = Math.cos(angle) * 200;
+    const dy = Math.sin(angle) * 60;
+    const size = 20 + Math.sin(t * 2 + i) * 5;
+
+    ctx.save();
+    ctx.translate(cx + dx, cy - 100 + dy);
+    ctx.rotate(t * 2 + i);
+    ctx.fillStyle = `hsl(${(hue + i * 60) % 360}, 80%, 60%)`;
+    ctx.globalAlpha = 0.6;
+    ctx.fillRect(-size / 2, -size / 2, size, size);
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  }
+
+  ctx.textAlign = 'left';
+}
+
+// ============================================================
+// LEVEL SELECT SCREEN
+// ============================================================
+
+function drawLevelSelect() {
+  const cx = canvas.width / 2;
+  const startY = 80;
+
+  ctx.textAlign = 'center';
+
+  // Title
+  ctx.font = 'bold 36px "Segoe UI", sans-serif';
+  ctx.fillStyle = '#ffffff';
+  ctx.shadowColor = '#00ffcc';
+  ctx.shadowBlur = 15;
+  ctx.fillText('SELECT LEVEL', cx, startY);
+  ctx.shadowBlur = 0;
+
+  // Level cards
+  const cardW = 180;
+  const cardH = 200;
+  const gap = 20;
+  const totalW = levels.length * cardW + (levels.length - 1) * gap;
+  const startX = cx - totalW / 2;
+
+  for (let i = 0; i < levels.length; i++) {
+    const lv = levels[i];
+    const x = startX + i * (cardW + gap);
+    const y = startY + 40;
+
+    const isHover = clickX > x && clickX < x + cardW && clickY > y && clickY < y + cardH;
+    const completed = levelStars[i];
+
+    // Card background
+    ctx.fillStyle = isHover ? 'rgba(255,255,255,0.15)' : 'rgba(255,255,255,0.05)';
+    ctx.strokeStyle = lv.color;
+    ctx.shadowColor = lv.color;
+    ctx.shadowBlur = isHover ? 20 : 8;
+    ctx.lineWidth = 2;
+    roundRect(ctx, x, y, cardW, cardH, 12);
+    ctx.fill();
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    // Level number
+    ctx.font = 'bold 48px "Segoe UI", sans-serif';
+    ctx.fillStyle = lv.color;
+    ctx.fillText(`${i + 1}`, x + cardW / 2, y + 65);
+
+    // Level name
+    ctx.font = '16px "Segoe UI", sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(lv.name, x + cardW / 2, y + 100);
+
+    // Difficulty dots
+    const dotY = y + 130;
+    const dotSpacing = 16;
+    const dotsStartX = x + cardW / 2 - ((lv.difficulty - 1) * dotSpacing) / 2;
+    for (let d = 0; d < lv.difficulty; d++) {
+      ctx.fillStyle = lv.color;
+      ctx.beginPath();
+      ctx.arc(dotsStartX + d * dotSpacing, dotY, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Completion star
+    if (completed) {
+      ctx.font = '28px "Segoe UI", sans-serif';
+      ctx.fillStyle = '#ffff00';
+      ctx.fillText('\u2605', x + cardW / 2, y + 170);
+    }
+
+    // Best progress
+    const best = bestProgress[i];
+    if (best !== undefined) {
+      ctx.font = '12px "Segoe UI", sans-serif';
+      ctx.fillStyle = 'rgba(255,255,255,0.5)';
+      ctx.fillText(`Best: ${Math.floor(best * 100)}%`, x + cardW / 2, y + cardH - 10);
+    }
+
+    // Click handler
+    if (justClicked && isHover) {
+      attempts = 0;
+      initLevel(i);
+      justClicked = false;
+      return;
+    }
+  }
+
+  // Back button
+  const backW = 120, backH = 40;
+  const backX = cx - backW / 2;
+  const backY = startY + 40 + cardH + 40;
+  const backHover = clickX > backX && clickX < backX + backW && clickY > backY && clickY < backY + backH;
+
+  ctx.fillStyle = backHover ? 'rgba(255,255,255,0.15)' : 'rgba(255,255,255,0.05)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+  ctx.lineWidth = 1;
+  roundRect(ctx, backX, backY, backW, backH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = '16px "Segoe UI", sans-serif';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('BACK', cx, backY + 26);
+
+  if (justClicked && backHover) {
+    state = 'menu';
+    justClicked = false;
+  }
+
+  ctx.textAlign = 'left';
+}
+
+// ============================================================
+// DEATH / COMPLETE SCREENS
+// ============================================================
+
+function drawDeathScreen() {
+  if (deathAnimTimer > 0) deathAnimTimer--;
+
+  // Dark overlay
+  const overlayAlpha = Math.min((60 - deathAnimTimer) / 30, 0.7);
+  ctx.fillStyle = `rgba(0, 0, 0, ${overlayAlpha})`;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  if (deathAnimTimer < 30) {
+    const cx = canvas.width / 2;
+    const cy = canvas.height / 2;
+
+    ctx.textAlign = 'center';
+
+    // Death text
+    ctx.font = 'bold 48px "Segoe UI", sans-serif';
+    ctx.fillStyle = '#ff4444';
+    ctx.shadowColor = '#ff0000';
+    ctx.shadowBlur = 20;
+    ctx.fillText('YOU CRASHED!', cx, cy - 40);
+    ctx.shadowBlur = 0;
+
+    // Progress
+    ctx.font = '20px "Segoe UI", sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(`Progress: ${Math.floor(progress * 100)}%`, cx, cy + 10);
+
+    // Retry hint
+    ctx.font = '16px "Segoe UI", sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.fillText('Press SPACE or Click to Retry', cx, cy + 50);
+    ctx.fillText('Press ESC for Level Select', cx, cy + 75);
+
+    ctx.textAlign = 'left';
+  }
+
+  // Click to retry
+  if (justClicked && deathAnimTimer < 20) {
+    restartLevel();
+    justClicked = false;
+  }
+}
+
+function drawCompleteScreen() {
+  completeAnimTimer++;
+
+  // Golden overlay
+  const overlayAlpha = Math.min(completeAnimTimer / 60, 0.6);
+  ctx.fillStyle = `rgba(0, 0, 0, ${overlayAlpha})`;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  if (completeAnimTimer > 20) {
+    const cx = canvas.width / 2;
+    const cy = canvas.height / 2;
+
+    ctx.textAlign = 'center';
+
+    // Complete text
+    ctx.font = 'bold 48px "Segoe UI", sans-serif';
+    const hue = (Date.now() * 0.1) % 360;
+    ctx.fillStyle = `hsl(${hue}, 100%, 70%)`;
+    ctx.shadowColor = `hsl(${hue}, 100%, 60%)`;
+    ctx.shadowBlur = 25;
+    ctx.fillText('LEVEL COMPLETE!', cx, cy - 40);
+    ctx.shadowBlur = 0;
+
+    // Star
+    ctx.font = '60px "Segoe UI", sans-serif';
+    ctx.fillStyle = '#ffff00';
+    ctx.shadowColor = '#ffff00';
+    ctx.shadowBlur = 30;
+    ctx.fillText('\u2605', cx, cy + 40);
+    ctx.shadowBlur = 0;
+
+    // Attempts
+    ctx.font = '18px "Segoe UI", sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(`Attempts: ${attempts}`, cx, cy + 80);
+
+    // Continue hint
+    ctx.font = '16px "Segoe UI", sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.fillText('Press SPACE or Click for Level Select', cx, cy + 115);
+
+    ctx.textAlign = 'left';
+
+    // Celebration particles
+    if (completeAnimTimer % 5 === 0) {
+      const px = Math.random() * canvas.width;
+      const py = Math.random() * canvas.height * 0.5;
+      spawnParticles(px, py, `hsl(${Math.random() * 360}, 100%, 70%)`, 3, 4);
+    }
+  }
+
+  if (justClicked && completeAnimTimer > 40) {
+    state = 'levelSelect';
+    justClicked = false;
+  }
+}
+
+// ============================================================
+// UTILITY
+// ============================================================
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+// ============================================================
+// MAIN LOOP
+// ============================================================
+
+function update() {
+  updateBgParticles();
+  updateParticles();
+
+  if (state === 'playing') {
+    updateGame();
+  }
+
+  // Screen shake
+  if (screenShake > 0) screenShake *= 0.9;
+  if (screenShake < 0.5) screenShake = 0;
+}
+
+function draw() {
+  ctx.save();
+
+  // Apply screen shake
+  if (screenShake > 0) {
+    const sx = (Math.random() - 0.5) * screenShake * 2;
+    const sy = (Math.random() - 0.5) * screenShake * 2;
+    ctx.translate(sx, sy);
+  }
+
+  drawBackground();
+
+  if (state === 'menu') {
+    drawMenu();
+  } else if (state === 'levelSelect') {
+    drawLevelSelect();
+  } else if (state === 'playing' || state === 'dead' || state === 'complete') {
+    drawGround();
+    drawObstacles();
+    drawPlayer();
+    drawParticles();
+    drawHUD();
+
+    if (state === 'dead') drawDeathScreen();
+    if (state === 'complete') drawCompleteScreen();
+  }
+
+  ctx.restore();
+  justClicked = false;
+}
+
+function gameLoop() {
+  update();
+  draw();
+  requestAnimationFrame(gameLoop);
+}
+
+gameLoop();
+</script>
+</body>
+</html>
